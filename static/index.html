@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Options market-making drill</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="hd">
+    <h1>Options market-making drill</h1>
+    <div class="tg">
+      <label class="sw"><input type="checkbox" id="oV"> Vols, deltas &amp; vega</label>
+    </div>
+  </div>
+  <div class="fut">
+    <div><div class="fl">Futures · bid / offer</div>
+      <div class="px"><span class="fb" id="fb">—</span><span class="sl">/</span><span class="fa" id="fa">—</span><span class="chg" id="fc"></span></div>
+      <div class="fl" id="fsz">Size —</div>
+      <button class="roll" id="roll" hidden title="Move each dashed theo by its current delta × how far the futures have moved since you marked it">Shift theos by Δ</button></div>
+    <div class="tk"><span class="fl">Trade futures (lots)</span>
+      <div class="tkr"><input id="fq" value="10" inputmode="numeric" autocomplete="off" aria-label="Futures lots"><button class="tb1" id="fbuy">Buy</button><button class="tb2" id="fsell">Sell</button></div>
+      <span class="fl" id="flog">You buy at the offer and sell at the bid.</span></div>
+    <div class="kp">
+      <div><span class="fl">Days to expiry</span><b id="kD">—</b></div>
+      <div class="gk"><span class="fl">ATM vol</span><b id="kV">—</b></div>
+      <div><span class="fl">Round</span><b id="kR">—</b></div>
+      <div><span class="fl">Score</span><b id="kS">0</b></div>
+      <div><span class="fl">Theo inside</span><b id="kH">—</b></div>
+      <div><span class="fl">Avg time</span><b id="kT">—</b></div>
+    </div>
+  </div>
+  <p class="note2">Simulated market: prices come from a Black-76 model on a skewed vol surface, not live data. 1 point = $50 per lot; days to expiry stay fixed.</p>
+</header>
+
+<section class="rk" aria-label="Book risk">
+  <div class="rg">
+    <div><span class="lbl">Delta (futures)</span><b id="rD">0.0</b></div>
+    <div><span class="lbl">Gamma (Δ per pt)</span><b id="rG">0.00</b></div>
+    <div><span class="lbl">Vega (pts per vol pt)</span><b id="rV">0.00</b></div>
+    <div><span class="lbl">Theta (per day, info)</span><b id="rT">$0</b></div>
+    <span class="sp"></span>
+    <div><span class="lbl">Total P&amp;L</span><b id="rP">$0</b></div>
+    <div><span class="lbl">Edge at trade</span><b id="rE">$0</b></div>
+    <div><span class="lbl">Mark-to-market</span><b id="rM">$0</b></div>
+  </div>
+  <p class="attr" id="rA"></p>
+</section>
+
+<main>
+  <section aria-label="Strike ladder">
+    <div class="bh"><span style="color:var(--bid)">Calls</span>
+      <label class="clip">Clip <input id="clip" value="10" inputmode="numeric" autocomplete="off" aria-label="Lots per click"> lots · click a bid to sell, an offer to buy</label>
+      <span style="color:var(--ask)">Puts</span></div>
+    <p class="lbl lm" id="lmsg"></p>
+    <div class="bw" id="bw">
+      <table class="bd">
+        <thead><tr><th class="gk" title="Price change in points per 1 vol point">Vega</th><th class="gk">Δ</th><th class="gk">Vol</th><th>Your theo</th><th>Bid</th><th>Offer</th><th>Pos</th><th class="k">Strike</th><th>Pos</th><th>Bid</th><th>Offer</th><th>Your theo</th><th class="gk">Vol</th><th class="gk">Δ</th><th class="gk" title="Price change in points per 1 vol point">Vega</th></tr></thead>
+        <tbody id="tb"></tbody>
+      </table>
+    </div>
+  </section>
+  <section class="pn" aria-label="Pricing panel">
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tReq" aria-selected="true" aria-controls="vReq">Current request</button>
+      <button role="tab" id="tBd" aria-selected="false" aria-controls="vBd">Structures board <span class="bdg" id="bdg" hidden></span></button>
+    </div>
+    <div id="vReq" role="tabpanel" aria-labelledby="tReq">
+    <div id="vSet" hidden>
+      <h2>Mark your ladder</h2>
+      <p>A new market is up. Fill in your theos for the calls and puts first; use ↑/↓ or Enter to move down a column. Structures start coming in when you press Start.</p>
+      <button class="btn" id="go1">Start pricing</button>
+    </div>
+    <div id="vQ">
+    <p class="nw" id="nw" hidden></p>
+    <div class="lbl">Round <span id="rn">1</span> · <span id="ty"></span> · <span id="sz">50</span> lots · where are you?</div>
+    <h2 id="nm">—</h2>
+    <table class="lg"><thead><tr><th>Side</th><th class="n">Ratio</th><th class="n">Strike</th><th>Type</th></tr></thead><tbody id="lg"></tbody></table>
+    <button class="b3" id="cgb" aria-expanded="false" aria-controls="cg">Show combo greeks</button>
+    <div class="cg" id="cg" hidden></div>
+    <div class="qt">
+      <label>Your theo<input id="ti" autocomplete="off" spellcheck="false" placeholder="opt."></label>
+      <label>Your bid<input id="bi" autocomplete="off" spellcheck="false" placeholder="0.00"></label>
+      <label>Your offer<input id="ai" autocomplete="off" spellcheck="false" placeholder="0.00"></label>
+      <button class="btn" id="go">Quote ↵</button>
+    </div>
+    <p class="msg" id="msg"></p>
+    <div class="tmw" id="tmw" hidden><span class="lbl">Time on this round</span><b id="tlab">0.0s</b></div>
+    <div class="rv" id="rv" hidden></div>
+    </div>
+    </div>
+    <div id="vBd" role="tabpanel" aria-labelledby="tBd" hidden>
+      <p class="note" style="margin-top:0">Every structure you quote is tracked here with your last market. From time to time another customer shows a bid or an offer on one; it lasts two rounds. Theo stays hidden until you trade, pass or the order expires.</p>
+      <div id="trl"></div>
+    </div>
+  </section>
+</main>
+
+<section class="bk" aria-label="Book">
+  <div class="card">
+    <h3>Risk graph</h3>
+    <p class="sub">Book P&amp;L across futures prices: today (time fixed, vols move with the futures) and at expiry if held.</p>
+    <div class="lgd" id="rgL"></div>
+    <div class="fig" id="rg"><svg></svg><div class="tip" hidden></div></div>
+  </div>
+  <div class="card">
+    <h3>Positions</h3>
+    <p class="sub">Net lots, marked at model theo; futures at the mid.</p>
+    <div class="scroll"><table class="tt"><thead><tr><th>Instrument</th><th class="n">Lots</th><th class="n">Mark</th><th class="n">Delta</th><th class="n">Vega $</th></tr></thead><tbody id="pb"></tbody></table></div>
+  </div>
+  <div class="card wide">
+    <h3>P&amp;L by round</h3>
+    <p class="sub">Total P&amp;L splits into edge you captured when trading and the mark-to-market of the book since.</p>
+    <div class="lgd" id="plL"></div>
+    <div class="fig" id="pl" style="min-height:260px"><svg></svg><div class="tip" hidden></div></div>
+  </div>
+</section>
+
+<section class="st">
+  <div>
+    <h3>By structure</h3>
+    <div class="scroll"><table class="tt"><thead><tr><th>Structure</th><th class="n">Rounds</th><th class="n">Theo inside</th><th class="n">Avg theo error</th><th class="n">Avg mid error</th><th class="n">Avg time</th><th class="n">Edge P&amp;L</th></tr></thead><tbody id="sb"></tbody></table></div>
+    <details class="hw"><summary>How scoring and P&amp;L work</summary>
+      <p>Each structure is quoted as “you buy” the legs listed. If theo falls inside your market you get 60 points, plus up to 40 more the tighter you are than the legs' combined screen width. A customer who values the structure near theo sells to you if your bid is above their value and buys if your offer is below it. Otherwise they may still trade as uninformed flow, and they're more likely to when your market is tight.</p>
+      <p>The “Your theo” columns on the ladder are your own marks. Nothing adds them up for you: the combo theo and your market are your mental maths. A dashed box means the futures have moved since you marked that strike; “Shift theos by Δ” on the futures bar moves every dashed mark by the option's current delta × the futures move since you marked it (delta only, no gamma or skew). Your marks stay until you change them or start a new session. The optional theo box next to your bid is scored separately as “theo error” in the reveal and the table above.</p>
+      <p>You can also trade the screen: click a bid to sell or an offer to buy, a clip at a time. Each level shows its size underneath; when a level is gone the next one, a tick worse, shows. Levels refill when the screen reprices each round. The futures ticket works the same way across its depth.</p>
+      <p>Fills go into your book. Edge is your trade price against theo × lots × $50, locked in when you trade. Mark-to-market is everything since: futures moves, vol drift and the half-spread you pay on futures. After each move the strip splits the book's P&amp;L change into delta, gamma, vega and the rest (mostly skew sliding as the futures move).</p>
+      <p>A negative price means the structure is a credit.</p>
+    </details>
+    <button class="b2" id="rs">New session…</button>
+  </div>
+  <div>
+    <h3>Recent activity</h3>
+    <div class="scroll"><table class="tt"><thead><tr><th class="n">#</th><th>Trade</th><th class="n">Your market</th><th class="n">Theo</th><th>Fill</th><th class="n">Time</th><th class="n">Edge</th></tr></thead><tbody id="hb"></tbody></table></div>
+  </div>
+</section>
+
+<div class="ov" id="ov" hidden>
+  <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgT">
+    <h3 id="dlgT">New session</h3>
+    <p class="note" style="margin:0">A fresh market: new futures level, vol, skew and expiry. Your book, theo marks, board and stats are cleared.</p>
+    <label class="fld">Strikes either side of ATM
+      <select id="nk"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select></label>
+    <p class="note" style="margin-top:4px">Whole-number strikes, evenly spaced, with the gap chosen so the outermost strikes sit near 10Δ and 90Δ. Fixed for the whole session.</p>
+    <div class="f2">
+      <label class="fld">Days to expiry<input id="nd" inputmode="numeric" autocomplete="off" placeholder="Random (14–60)"></label>
+      <label class="fld">ATM vol %<input id="nv" inputmode="decimal" autocomplete="off" placeholder="Random (14–30)"></label>
+    </div>
+    <p class="note">Leave a box blank for a random value. Skew and the futures level are always random.</p>
+    <p class="msg" id="dmsg"></p>
+    <div class="dlb"><button class="btn" id="dGo">Start session</button><button class="b2" id="dNo">Cancel</button></div>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
