@@ -47,6 +47,7 @@ function render() {
     if (ST.phase === 'quote') {
       t0 = Date.now() - (ST.elapsed || 0) * 1000;
       const need = Object.keys(marks).filter(stale);
+      $('lmsg').textContent = '';
       if (need.length) rm = {t0, need, end: null};
       $('tmw').hidden = false;
       clock = setInterval(tick, 100);
@@ -75,31 +76,28 @@ const remarkDone = () => rm.need.every(k => marks[k] && !stale(k) && parity(k) !
 function checkRemark() {
   if (!rm || rm.end || ST.phase !== 'quote' || !remarkDone()) return;
   rm.end = Date.now(); tick();
-  $('lmsg').textContent = `Marks current again. Re-mark took ${tfmt(rmSec())}; your quote time starts now.`;
+  $('lmsg').textContent = `✓ Marks current again. Re-mark took ${tfmt(rmSec())}; your quote time starts now.`;
+  showRoll();
 }
 
 function renderTop() {
   const m = ST.market, b = m.fut.b, a = m.fut.a;
-  $('fb').textContent = b ? f(b.p) : '—'; $('fa').textContent = a ? f(a.p) : '—';
-  $('fsz').textContent = `Size ${b ? b.n : 0} × ${a ? a.n : 0}`;
-  const mi = ST.movesIn;
-  $('fnx').textContent = mi == null || ST.settings.move === 1 ? '' : mi === 1 ? 'The futures move after this round' : `The futures move in ${mi} rounds`;
-  $('fbuy').textContent = a ? 'Buy at ' + f(a.p) : 'Buy'; $('fsell').textContent = b ? 'Sell at ' + f(b.p) : 'Sell';
-  const ch = m.prevF == null ? 0 : m.F - m.prevF, c = $('fc');
-  c.textContent = Math.abs(ch) > 1e-9 ? (ch > 0 ? '▲ ' : '▼ ') + f(Math.abs(ch)) : ''; c.style.color = ch > 0 ? '#86e3ae' : '#ffaba2';
-  // the same quote above the ladder
+  // the futures quote lives above the ladder
+  const ch = m.prevF == null ? 0 : m.F - m.prevF;
   $('lfb').textContent = b ? f(b.p) : '—'; $('lfa').textContent = a ? f(a.p) : '—';
-  $('lfc').textContent = c.textContent; $('lfc').className = 'chg ' + (ch > 0 ? 'pos' : 'neg');
+  $('lfc').textContent = moveTxt(); $('lfc').className = 'chg ' + (ch > 0 ? 'pos' : 'neg');
+  $('lfz').textContent = `${b ? b.n : 0} × ${a ? a.n : 0}`;
   showRoll();
   $('kD').textContent = m.days; $('kV').textContent = f(m.atm * 100, 1); $('kR').textContent = ST.length ? `${ST.round}/${ST.length}` : ST.round; $('kS').textContent = ST.score;
   $('kH').textContent = ST.hitRate == null ? '—' : ST.hitRate + '%';
+  const mv = ST.settings.move;
+  $('ssum').innerHTML = `${m.rows.length} strikes · ${ST.length ? ST.length + '-structure drill' : 'unlimited drill'}<br>futures move ${mv === 1 ? 'every round' : `every ${mv} rounds`}`;
   $('kT').textContent = ST.avgTime == null ? '—' : tfmt(ST.avgTime);
 }
 
 function setPL(id, x) { const e = $(id); e.textContent = usd(x); e.className = pc(x) }
 function renderRisk() {
   const r = ST.risk, a = ST.attr;
-  $('rD').textContent = sg(r.d, 1); $('rG').textContent = sg(r.g, 2); $('rV').textContent = sg(r.v / MULT, 2); $('rT').textContent = usd(r.t);
   // the book strip above the ladder, with delta and vega highlighted when outside the coach's limits
   const bk = ST.book;
   $('bD').textContent = sg(r.d, 1); $('bG').textContent = sg(r.g, 2); $('bV').textContent = sg(r.v / MULT, 2); $('bVc').textContent = usd(r.v);
@@ -108,7 +106,7 @@ function renderRisk() {
   $('bDw').classList.toggle('out', dOut); $('bDl').textContent = dOut ? `band ±${f(bk.band, 0)}` : '';
   $('bDw').title = bk ? `Hedge band ±${f(bk.band, 0)} futures (wider when long gamma, narrower when short)` : 'Hedge band ±20 futures once you have a book';
   $('bVw').classList.toggle('out', vOut); $('bVl').textContent = vOut ? `limit ${usd(bk.vegaLimit).replace('+', '')}` : '';
-  setPL('rP', r.total); setPL('rE', r.edge); setPL('rM', r.mtm);
+  setPL('rE', r.edge); setPL('rM', r.mtm);
   $('rA').textContent = !r.hasBook && !a ? 'No positions yet. Fills and futures trades build your book.'
     : a ? `Last move: futures ${a.dF >= 0 ? '▲' : '▼'} ${f(Math.abs(a.dF))}, ATM vol ${sg(a.dv, 2)} pts. Book P&L ${usd(a.dp)} = delta ${usd(a.dl)} · gamma ${usd(a.gm)} · vega ${usd(a.vg)} · skew & other ${usd(a.ot)}.`
     : 'The P&L attribution appears after the next futures move.';
@@ -141,7 +139,15 @@ function legMarkPoint(h) {
 
 // ---------------------------------------------------------------- ladder
 const stale = k => { const m = marks[k]; return !!m && Math.abs(m.F - ST.market.F) > 1e-9 };
-const showRoll = () => { $('roll').hidden = !Object.keys(marks).some(stale) };
+const moveTxt = () => { const m = ST.market, ch = m.prevF == null ? 0 : m.F - m.prevF; return Math.abs(ch) > 1e-9 ? (ch > 0 ? '▲ ' : '▼ ') + f(Math.abs(ch)) : '' };
+// the bar above the ladder: amber with the update button while marks are stale (and until any parity boxes are
+// done), green once the re-mark is finished, otherwise a plain line for trade messages
+function showRoll() {
+  const st = !!ST && Object.keys(marks).some(stale), q = !!ST && ST.phase === 'quote';
+  $('roll').hidden = !st;
+  $('lmb').className = 'lmb' + (st || (rm && !rm.end && q) ? ' warn' : rm && rm.end && q ? ' ok' : '');
+  $('lmv').innerHTML = st ? `<span class="mvn">${moveTxt()}</span> Futures moved since you marked your theos` : '';
+}
 const posTd = n => n ? `<td class="po ${n > 0 ? 'pos' : 'neg'}">${n > 0 ? '+' : '−'}${Math.abs(n)}</td>` : '<td class="po"></td>';
 // put-call parity on your own marks: C − P = F − K. In-the-money marks are yours to fill from the out-of-the-money one.
 const other = k => (k[0] === 'C' ? 'P' : 'C') + k.slice(1);
@@ -371,12 +377,11 @@ async function nextRound() { if (ST.phase === 'rev') try { await api('/api/next'
 
 $('go').onclick = submitQuote;
 $('go1').onclick = async () => { try { await api('/api/start', {}) } catch (e) { fail('msg', e) } };
-// one clip for futures and options: the box above the ladder and the one in the futures bar stay in step
+// one clip for futures and options
 const futTrade = (dir, out) => api('/api/trade/futures', {dir, lots: $('clip').value}).then(j => { $(out).textContent = j.msg }).catch(e => fail(out, e));
-$('fbuy').onclick = () => futTrade(1, 'flog'); $('fsell').onclick = () => futTrade(-1, 'flog');
 $('lbuy').onclick = () => futTrade(1, 'lmsg'); $('lsell').onclick = () => futTrade(-1, 'lmsg');
-$('clip').value = $('fq').value = O.clip;
-for (const [a, b] of [['clip', 'fq'], ['fq', 'clip']]) $(a).addEventListener('input', () => { $(b).value = $(a).value; O.clip = $(a).value.trim(); save() });
+$('clip').value = O.clip;
+$('clip').addEventListener('input', () => { O.clip = $('clip').value.trim(); save() });
 $('cgb').onclick = () => { const c = $('cg'), open = c.hidden; c.hidden = !open; $('cgb').textContent = open ? 'Hide combo greeks' : 'Show combo greeks'; $('cgb').setAttribute('aria-expanded', String(open)) };
 $('nw').addEventListener('click', e => { if (e.target.id === 'nwb') showBoard() });
 $('trl').addEventListener('click', e => { const t = e.target.closest('button[data-i]'); if (t) api('/api/board', {i: +t.dataset.i, take: t.dataset.a === 'take'}).catch(() => {}) });
@@ -398,21 +403,16 @@ $('tb').addEventListener('input', e => {
 // roll marks forward by exactly how far theo has moved since you marked them (your own error carries over).
 // In-the-money marks are cleared for you to refill by put-call parity, unless the other side of the strike has
 // no mark (the futures crossed it), in which case that mark is the only one there and is rolled too.
-const label = k => `${k.slice(1)} ${k[0] === 'C' ? 'call' : 'put'}`;
 $('roll').onclick = async () => {
   const ks = Object.keys(marks).filter(stale);
   const drop = ks.filter(k => isItm(k) && marks[other(k)]), keep = ks.filter(k => !drop.includes(k));
-  const lone = keep.filter(isItm);
   try {
     const j = keep.length ? await api('/api/theo-change', {items: keep.map(k => ({key: k, F: marks[k].F, atm: marks[k].atm}))}) : null;
     const F = ST.market.F, atm = ST.market.atm;
     for (const k of keep) marks[k] = {v: Math.round((marks[k].v + j.changes[k]) * 100) / 100, F, atm};
     for (const k of drop) delete marks[k];
+    $('lmsg').textContent = `Updated ${keep.length} theo${keep.length === 1 ? '' : 's'} by how far theo has moved since you marked them.`;
     renderLadder(false); showRoll();
-    const todo = $('tb').querySelectorAll('input.par').length;
-    $('lmsg').textContent = `Updated ${keep.length} theo${keep.length === 1 ? '' : 's'} by how far theo has moved since you marked them.`
-      + (lone.length ? ` The futures crossed the ${lone.map(label).join(' and ')}, so ${lone.length === 1 ? 'it was' : 'they were'} updated as the only mark at that strike.` : '')
-      + (todo ? ` Fill the ${todo} box${todo === 1 ? '' : 'es'} marked “parity”: C − P = F − K, with F = ${f(F, 3)}.` : '');
     checkRemark();
   } catch (e) { fail('lmsg', e) }
 };
@@ -447,7 +447,7 @@ async function startSession({nk, days, vol, rounds, move}) {
   marks = {}; lastRound = -1; bestInfo = null; rm = null;
   await api('/api/session', {nk, days: days || null, vol: vol || null, rounds: rounds || null, move: move || 3});
   Object.assign(O, {nk, days, vol, rounds, move}); save();
-  $('flog').textContent = 'You buy at the offer and sell at the bid.'; $('lmsg').textContent = '';
+  $('lmsg').textContent = '';
   window.scrollTo(0, 0);
   const first = document.querySelector(`#k${ST.market.atmK} input[data-k^="C"]`); if (first) first.focus({preventScroll: true});
 }
