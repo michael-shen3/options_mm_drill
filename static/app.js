@@ -6,9 +6,13 @@ const MULT = 50;
 
 // ---------------------------------------------------------------- local-only state
 let ST = null;            // last state from the server
-let marks = {};           // your theo marks: key -> {v, F (futures mid when marked)}
-let lastRound = -1, clock = 0, t0 = 0;
-const O = {vols: true, nk: '3', days: '', vol: ''};
+let marks = {};           // your theo marks: key -> {v, F and atm (futures mid and ATM vol when marked)}
+let lastRound = -1, lastPhase = null, clock = 0, t0 = 0;
+// re-mark timer: runs from a futures move until every strike you had marked is current again.
+// need = the marks that went stale with the move; end = when they were all current (null while running)
+let rm = null;
+let bestInfo = null;      // best score for this drill length, worked out once when the drill finishes
+const O = {vols: true, nk: '3', days: '', vol: '', rounds: '', move: '3', clip: '5'};
 try { Object.assign(O, JSON.parse(localStorage.getItem('mmdrill-opt') || '{}')) } catch (e) {}
 const save = () => { try { localStorage.setItem('mmdrill-opt', JSON.stringify(O)) } catch (e) {} };
 
@@ -37,31 +41,57 @@ function render() {
     lastRound = ST.round;
     $('ti').value = ''; $('bi').value = ''; $('ai').value = ''; $('msg').textContent = '';
     $('cg').hidden = true; $('cgb').textContent = 'Show combo greeks'; $('cgb').setAttribute('aria-expanded', 'false');
-    setTab('req');
     clearInterval(clock);
+    rm = null;
+    $('req').classList.remove('rev'); $('req').scrollTop = 0;
     if (ST.phase === 'quote') {
       t0 = Date.now() - (ST.elapsed || 0) * 1000;
+      const need = Object.keys(marks).filter(stale);
+      if (need.length) rm = {t0, need, end: null};
       $('tmw').hidden = false;
-      const tick = () => { $('tlab').textContent = tfmt((Date.now() - t0) / 1000) };
-      tick(); clock = setInterval(tick, 100);
+      clock = setInterval(tick, 100);
       focusTi = true;
       renderLadder(true);
+      checkRemark();
+      tick();
     } else renderLadder(true);
   } else renderLadder(false);
   document.body.classList.toggle('nv', !O.vols);
-  renderTop(); renderRisk(); renderPanel(); renderTr(); renderBook(); renderStats();
+  renderTop(); renderRisk(); renderCoach(); renderPanel(); renderTr(); renderBook(); renderStats();
   if (focusTi) $('ti').focus({preventScroll: true});
+  lastPhase = ST.phase;
+}
+
+// ---------------------------------------------------------------- timers
+// while you re-mark, the round's quote timer waits; it starts once your marks are current
+const rmSec = () => rm ? ((rm.end || Date.now()) - rm.t0) / 1000 : 0;
+function tick() {
+  const w = $('rmw'); w.hidden = !rm;
+  $('tlbl').textContent = rm ? 'Quote time' : 'Time on this round';
+  if (rm) { $('rmlab').textContent = tfmt(rmSec()) + (rm.end ? ' ✓' : ''); w.className = rm.end ? 'ok' : 'on' }
+  $('tlab').textContent = tfmt(rm && !rm.end ? 0 : (Date.now() - (rm ? rm.end : t0)) / 1000);
+}
+const remarkDone = () => rm.need.every(k => marks[k] && !stale(k) && parity(k) !== 'pbad');
+function checkRemark() {
+  if (!rm || rm.end || ST.phase !== 'quote' || !remarkDone()) return;
+  rm.end = Date.now(); tick();
+  $('lmsg').textContent = `Marks current again. Re-mark took ${tfmt(rmSec())}; your quote time starts now.`;
 }
 
 function renderTop() {
   const m = ST.market, b = m.fut.b, a = m.fut.a;
   $('fb').textContent = b ? f(b.p) : '—'; $('fa').textContent = a ? f(a.p) : '—';
   $('fsz').textContent = `Size ${b ? b.n : 0} × ${a ? a.n : 0}`;
+  const mi = ST.movesIn;
+  $('fnx').textContent = mi == null || ST.settings.move === 1 ? '' : mi === 1 ? 'The futures move after this round' : `The futures move in ${mi} rounds`;
   $('fbuy').textContent = a ? 'Buy at ' + f(a.p) : 'Buy'; $('fsell').textContent = b ? 'Sell at ' + f(b.p) : 'Sell';
   const ch = m.prevF == null ? 0 : m.F - m.prevF, c = $('fc');
   c.textContent = Math.abs(ch) > 1e-9 ? (ch > 0 ? '▲ ' : '▼ ') + f(Math.abs(ch)) : ''; c.style.color = ch > 0 ? '#86e3ae' : '#ffaba2';
+  // the same quote above the ladder
+  $('lfb').textContent = b ? f(b.p) : '—'; $('lfa').textContent = a ? f(a.p) : '—';
+  $('lfc').textContent = c.textContent; $('lfc').className = 'chg ' + (ch > 0 ? 'pos' : 'neg');
   showRoll();
-  $('kD').textContent = m.days; $('kV').textContent = f(m.atm * 100, 1); $('kR').textContent = ST.round; $('kS').textContent = ST.score;
+  $('kD').textContent = m.days; $('kV').textContent = f(m.atm * 100, 1); $('kR').textContent = ST.length ? `${ST.round}/${ST.length}` : ST.round; $('kS').textContent = ST.score;
   $('kH').textContent = ST.hitRate == null ? '—' : ST.hitRate + '%';
   $('kT').textContent = ST.avgTime == null ? '—' : tfmt(ST.avgTime);
 }
@@ -70,18 +100,75 @@ function setPL(id, x) { const e = $(id); e.textContent = usd(x); e.className = p
 function renderRisk() {
   const r = ST.risk, a = ST.attr;
   $('rD').textContent = sg(r.d, 1); $('rG').textContent = sg(r.g, 2); $('rV').textContent = sg(r.v / MULT, 2); $('rT').textContent = usd(r.t);
+  // the book strip above the ladder, with delta and vega highlighted when outside the coach's limits
+  const bk = ST.book;
+  $('bD').textContent = sg(r.d, 1); $('bG').textContent = sg(r.g, 2); $('bV').textContent = sg(r.v / MULT, 2); $('bVc').textContent = usd(r.v);
+  $('bT').textContent = usd(r.t); setPL('bP', r.total);
+  const dOut = !!(bk && bk.dOut), vOut = !!(bk && bk.vOut);
+  $('bDw').classList.toggle('out', dOut); $('bDl').textContent = dOut ? `band ±${f(bk.band, 0)}` : '';
+  $('bDw').title = bk ? `Hedge band ±${f(bk.band, 0)} futures (wider when long gamma, narrower when short)` : 'Hedge band ±20 futures once you have a book';
+  $('bVw').classList.toggle('out', vOut); $('bVl').textContent = vOut ? `limit ${usd(bk.vegaLimit).replace('+', '')}` : '';
   setPL('rP', r.total); setPL('rE', r.edge); setPL('rM', r.mtm);
   $('rA').textContent = !r.hasBook && !a ? 'No positions yet. Fills and futures trades build your book.'
     : a ? `Last move: futures ${a.dF >= 0 ? '▲' : '▼'} ${f(Math.abs(a.dF))}, ATM vol ${sg(a.dv, 2)} pts. Book P&L ${usd(a.dp)} = delta ${usd(a.dl)} · gamma ${usd(a.gm)} · vega ${usd(a.vg)} · skew & other ${usd(a.ot)}.`
     : 'The P&L attribution appears after the next futures move.';
+  if (a && a.coach) $('rA').insertAdjacentHTML('beforeend', `<br><span class="cpi ${a.coach.tone}">${esc(a.coach.text)}</span>`);
+}
+
+// ---------------------------------------------------------------- coach
+const VD = {good: 'Good', ok: 'Mixed', bad: 'Bad'};
+const badge = v => v ? `<span class="vd ${v}">${VD[v]}</span>` : '';
+const points = ps => `<ul class="cpl">${ps.map(p => `<li class="${p.tone}">${esc(p.text)}</li>`).join('')}</ul>`;
+function renderCoach() {
+  const r = ST.review;
+  $('cR').innerHTML = !r ? '<p class="note" style="margin:0">The coach reviews each quote, board decision and trade after you make it.</p>'
+    : `<p class="cvh">${badge(r.verdict)}${esc(r.title)}</p>` + (r.kind === 'quote'
+      ? '<p class="note" style="margin:4px 0 0">The full review is in the request panel.</p>' : points(r.points));
+  $('cB').innerHTML = ST.book ? points(ST.book.points) : '<p class="note" style="margin:0">No book yet. Your delta and vega are checked against fixed limits once you trade.</p>';
+}
+// the leg whose mark (your own number, kept in the browser) cost the most on this structure
+function legMarkPoint(h) {
+  let worst = null;
+  for (const l of h.legs) {
+    const m = marks[l.key]; if (!m) continue;
+    const e = (m.v - l.theo) * l.r;
+    if (!worst || Math.abs(e) > Math.abs(worst.e)) worst = {l, m, e};
+  }
+  if (!worst || Math.abs(worst.e) < .05 - 1e-9) return null;
+  const {l, m, e} = worst;
+  return {tone: 'warn', text: `Your biggest mark error was the ${l.label.replace(/^[+−]\d+ /, '')}: you had ${f(m.v)} against ${f(l.theo)}, which moved your structure value by ${sg(e)}.`};
 }
 
 // ---------------------------------------------------------------- ladder
 const stale = k => { const m = marks[k]; return !!m && Math.abs(m.F - ST.market.F) > 1e-9 };
 const showRoll = () => { $('roll').hidden = !Object.keys(marks).some(stale) };
-const delta = k => ST.market.rows.find(r => r.K === +k.slice(1))[k[0]].d;
 const posTd = n => n ? `<td class="po ${n > 0 ? 'pos' : 'neg'}">${n > 0 ? '+' : '−'}${Math.abs(n)}</td>` : '<td class="po"></td>';
-const myIn = (k, ic) => { const m = marks[k], st = stale(k); return `<td class="th${ic}"><input data-k="${k}" value="${m ? m.v : ''}"${st ? ' class="st" title="The futures have moved since you marked this"' : ''} inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="Your theo, ${k.slice(1)} ${k[0] === 'C' ? 'call' : 'put'}"></td>` };
+// put-call parity on your own marks: C − P = F − K. In-the-money marks are yours to fill from the out-of-the-money one.
+const other = k => (k[0] === 'C' ? 'P' : 'C') + k.slice(1);
+const isItm = k => k[0] === 'C' ? +k.slice(1) < ST.market.F : +k.slice(1) > ST.market.F;
+// an empty box asks for parity when the other side of its strike has a current mark; a filled in-the-money box
+// turns green or red depending on whether it matches that mark
+function parity(k) {
+  const o = marks[other(k)], m = marks[k];
+  if (!o || stale(other(k)) || (m && stale(k))) return null;
+  if (!m) return 'par';
+  if (!isItm(k)) return null;
+  const fk = ST.market.F - +k.slice(1), want = k[0] === 'C' ? o.v + fk : o.v - fk;
+  return Math.abs(m.v - want) <= 0.0051 ? 'pok' : 'pbad';
+}
+const PAR_TIP = {par: 'Fill this from your mark on the other side of this strike: C − P = F − K', pok: 'Matches put-call parity with your other mark at this strike',
+  pbad: "Doesn't match put-call parity with your other mark at this strike"};
+function markCls(k) {
+  if (stale(k)) return {c: 'st', t: 'The futures have moved since you marked this'};
+  const p = parity(k); return p ? {c: p, t: PAR_TIP[p]} : null;
+}
+function setMarkCls(input) {
+  const k = input.dataset.k, m = markCls(k);
+  input.classList.remove('st', 'par', 'pok', 'pbad'); input.removeAttribute('title');
+  if (m) { input.classList.add(m.c); input.title = m.t }
+  input.placeholder = m && m.c === 'par' ? 'parity' : '';
+}
+const myIn = (k, ic) => { const m = marks[k], c = markCls(k); return `<td class="th${ic}"><input data-k="${k}" value="${m ? m.v : ''}"${c ? ` class="${c.c}" title="${c.t}"` : ''}${c && c.c === 'par' ? ' placeholder="parity"' : ''} inputmode="decimal" autocomplete="off" spellcheck="false" aria-label="Your theo, ${k.slice(1)} ${k[0] === 'C' ? 'call' : 'put'}"></td>` };
 const cell = (k, L, sd, ic) => L ? `<td class="${sd} clk${ic}" data-k="${k}" data-s="${sd}" title="${sd === 'b' ? 'Sell at' : 'Buy at'} ${f(L.p)}">${f(L.p)}<span class="sz">${L.n}</span></td>` : `<td class="${sd}${ic}">—</td>`;
 function renderLadder(center) {
   const m = ST.market, F = m.F;
@@ -95,26 +182,37 @@ function renderLadder(center) {
 
 // ---------------------------------------------------------------- request panel
 function renderPanel() {
-  const setup = ST.phase === 'setup';
-  $('vSet').hidden = !setup; $('vQ').hidden = setup;
-  if (setup) { $('tmw').hidden = true; return }
+  const setup = ST.phase === 'setup', done = ST.phase === 'done';
+  $('vSet').hidden = !setup; $('vQ').hidden = setup || done; $('vDone').hidden = !done;
+  if (setup || done) { $('tmw').hidden = true; if (done) renderDone(); return }
   const s = ST.cur;
-  $('rn').textContent = ST.round; $('ty').textContent = s.t; $('sz').textContent = s.size; $('nm').textContent = s.nm;
+  $('rn').textContent = ST.round; $('rof').textContent = ST.length ? ` of ${ST.length}` : ''; $('ty').textContent = s.t; $('sz').textContent = s.size; $('nm').textContent = s.nm;
   $('lg').innerHTML = s.legs.map(l => `<tr><td class="${l.r > 0 ? 'pb' : 'ps'}">${l.r > 0 ? 'Buy' : 'Sell'}</td><td class="n">${Math.abs(l.r)}</td><td class="n">${l.K}</td><td>${l.cp === 'C' ? 'Call' : 'Put'}</td></tr>`).join('');
   const g = s.greeks, n = s.size, u2 = x => (x < 0 ? '−' : '+') + '$' + Math.abs(x).toFixed(2);
   $('cg').innerHTML = `<table class="lg"><thead><tr><th>Combo greek</th><th class="n">Per lot</th><th class="n">× ${n} lots</th></tr></thead><tbody>
     <tr><td>Delta (futures)</td><td class="n">${sg(g.d)}</td><td class="n">${sg(g.d * n, 1)}</td></tr>
     <tr><td>Gamma (Δ per pt)</td><td class="n">${sg(g.g)}</td><td class="n">${sg(g.g * n, 2)}</td></tr>
-    <tr><td>Vega (per vol pt)</td><td class="n">${u2(g.v)}</td><td class="n">${usd(g.v * n)}</td></tr>
+    <tr><td>Vega (pts per vol pt)</td><td class="n">${sg(g.v / MULT, 3)}</td><td class="n">${sg(g.v / MULT * n, 2)}</td></tr>
     <tr><td>Theta (per day)</td><td class="n">${u2(g.t)}</td><td class="n">${usd(g.t * n)}</td></tr></tbody></table>`;
+  const it = s.intent, be = it.be.length ? ` · BE ${it.be.map(x => f(x)).join(' / ')}` : '';
+  $('it').innerHTML = `<dl class="itg"><dt>Customer</dt><dd>${esc(it.who)}</dd><dt>Buyer</dt><dd>${esc(it.buyer)}</dd><dt>Seller</dt><dd>${esc(it.seller)}</dd>
+    <dt>Buyer greeks</dt><dd>${esc(it.sig)} <span class="lbl">per lot</span></dd><dt>Payoff</dt><dd>${esc(it.pay)}${be} <span class="lbl">per lot</span></dd></dl>`;
+  $('ips').textContent = it.net ? `Buyer's P&L at expiry, ${n} lots, after paying theo.` : `Buyer's payoff at expiry, ${n} lots, before premium.`;
+  chart('ip', {xs: it.chart.xs, mark: it.chart.mark, xlab: 'Futures', xfmt: v => String(+v.toFixed(2)),
+    series: [{name: 'Buyer', c: '--s1', ys: it.chart.ys}]});
   const nw = $('nw');
   nw.hidden = !(ST.news.length && ST.phase === 'quote');
-  if (!nw.hidden) nw.innerHTML = `New customer ${ST.news[0].side} on the ${esc(ST.news[0].nm)}. <button class="lk" id="nwb">Open the board</button>`;
+  if (!nw.hidden) nw.innerHTML = `New customer ${ST.news[0].side} on the ${esc(ST.news[0].nm)}. <button class="lk" id="nwb">Show it on the board</button>`;
   const q = ST.phase === 'quote';
   for (const i of ['ti', 'bi', 'ai', 'go']) $(i).disabled = !q;
   if (q) { $('rv').hidden = true; return }
   clearInterval(clock);
-  if (ST.last) { $('tlab').textContent = tfmt(ST.last.sec); reveal(ST.last) }
+  if (ST.last) {
+    const r = ST.last.rm;
+    $('rmw').hidden = !r; $('tlbl').textContent = r ? 'Quote time' : 'Time on this round'; $('tlab').textContent = tfmt(ST.last.sec);
+    if (r) { $('rmlab').textContent = tfmt(r.sec) + (r.done ? ' ✓' : ' unfinished'); $('rmw').className = r.done ? 'ok' : 'on' }
+    reveal(ST.last);
+  }
 }
 
 function reveal(h) {
@@ -127,29 +225,77 @@ function reveal(h) {
   }).join('');
   const par = h.parity ? `<p class="note">Parity check: buying the body and selling the wings is worth the wing width minus the matching call ${h.parity.kind}: ${h.parity.width} − ${f(h.parity.eq)} = ${f(h.parity.width - h.parity.eq)}.</p>` : '';
   $('rv').innerHTML = `<div class="big"><div><span class="lbl">Theo</span><b>${f(h.theo)}</b></div>${h.mt != null ? `<div><span class="lbl">Your theo (error)</span><b>${f(h.mt)} <span class="${Math.abs(h.mt - h.theo) <= .05 ? 'pos' : 'neg'}">${sg(h.mt - h.theo)}</span></b></div>` : ''}<div><span class="lbl">Your market</span><b>${f(h.b)} / ${f(h.a)}</b></div><div><span class="lbl">Mid vs theo</span><b>${sg((h.b + h.a) / 2 - h.theo)}</b></div><div><span class="lbl">Edge P&amp;L</span><b class="${pc(h.pnl)}">${usd(h.pnl)}</b></div></div>
-  <p class="res">${h.ins ? '✓ Theo is inside your market. ' : '✗ Theo is outside your market. '}${res}${h.side ? ` Edge ${sg(h.edge)} × ${h.size} lots × $${MULT}.` : ''} Score +${h.sc}. Time ${tfmt(h.sec)}.</p>
+  <p class="res">${h.ins ? '✓ Theo is inside your market. ' : '✗ Theo is outside your market. '}${res}${h.side ? ` Edge ${sg(h.edge)} × ${h.size} lots × $${MULT}.` : ''} Score +${h.sc}. Time ${tfmt(h.sec)}.${h.rm ? ` Re-mark ${tfmt(h.rm.sec)}${h.rm.done ? '' : ' (unfinished: some marks were stale or off parity when you quoted)'}.` : ''}</p>
+  ${h.coach ? `<div class="cv"><p class="cvh">${badge(h.coach.verdict)}Coach: ${esc(h.coach.title)}</p>${points([...h.coach.points.slice(0, 1), ...[legMarkPoint(h)].filter(Boolean), ...h.coach.points.slice(1)])}</div>` : ''}
   <div class="scroll"><table class="lg"><thead><tr><th>Leg</th><th class="n">Screen</th><th class="n">Vol</th><th class="n">Model theo</th><th class="n">Your mark</th><th class="n">Contribution</th></tr></thead><tbody>${rows}</tbody></table></div>
   <p class="note">The legs' screen widths add up to ${f(h.sw)}; yours was ${f(h.a - h.b)} (${Math.round(h.wr * 100)}% of that). Structure delta ${sg(h.d * 100, 0)}Δ.${h.side ? ' The fill changes your book delta; trade futures above if you want to hedge it.' : ''}</p>${par}
-  <button class="btn" id="nx">Next structure ↵</button>`;
+  <button class="btn" id="nx">${ST.length && ST.round >= ST.length ? 'Finish drill' : 'Next structure'} ↵</button>`;
   $('rv').hidden = false;
+  const p = $('req');
+  if (!p.classList.contains('rev')) {
+    p.classList.add('rev');
+    p.scrollTop += $('dock').getBoundingClientRect().top - p.getBoundingClientRect().top - 8;
+  }
   $('nx').onclick = nextRound;
   $('nx').focus({preventScroll: true});
 }
 
+// ---------------------------------------------------------------- end of a drill
+// best scores live in this browser only, one per drill length
+function bestScore(len, score) {
+  let B = {}; try { B = JSON.parse(localStorage.getItem('mmdrill-best') || '{}') } catch (e) {}
+  const prev = B[len] || null, isNew = !prev || score > prev.score;
+  if (isNew) { B[len] = {score, date: new Date().toISOString().slice(0, 10)}; try { localStorage.setItem('mmdrill-best', JSON.stringify(B)) } catch (e) {} }
+  return {prev, isNew};
+}
+function renderDone() {
+  const m = ST.summary, len = ST.length;
+  if (lastPhase !== 'done' || !bestInfo) bestInfo = bestScore(len, m.score);
+  const {prev, isNew} = bestInfo;
+  const best = isNew ? `<p class="best new">New best for ${len} structures!${prev ? ` Previous best ${prev.score.toLocaleString('en-GB')} on ${prev.date}.` : ' Your first drill at this length.'}</p>`
+    : `<p class="best">Your best for ${len} structures is ${prev.score.toLocaleString('en-GB')}${prev.date ? `, set on ${prev.date}` : ''}.</p>`;
+  const v = m.verdicts, w = m.weakest;
+  $('vDone').innerHTML = `<div class="lbl">${m.rounds} structures</div><h2>Drill complete</h2>
+    <div class="big"><div><span class="lbl">Score</span><b>${m.score.toLocaleString('en-GB')}</b></div>
+      <div><span class="lbl">Theo inside</span><b>${m.hitRate == null ? '—' : m.hitRate + '%'}</b></div>
+      <div><span class="lbl">Avg time</span><b>${m.avgTime == null ? '—' : tfmt(m.avgTime)}</b></div></div>
+    ${best}
+    <div class="big"><div><span class="lbl">Edge P&amp;L</span><b class="${pc(m.edge)}">${usd(m.edge)}</b></div>
+      <div><span class="lbl">Mark-to-market</span><b class="${pc(m.mtm)}">${usd(m.mtm)}</b></div>
+      <div><span class="lbl">Total P&amp;L</span><b class="${pc(m.total)}">${usd(m.total)}</b></div></div>
+    <p class="note">Your open book is marked where it stands, so total P&amp;L includes it. Edge P&amp;L is your quoting on its own.</p>
+    <p>Coach verdicts on your quotes: ${badge('good')}${v.good} ${badge('ok')}${v.ok} ${badge('bad')}${v.bad}</p>
+    ${m.stale && m.stale.chances ? `<p>Stale board orders worth picking off: you took ${m.stale.taken} of ${m.stale.chances}${m.stale.taken ? ` for ${usd(m.stale.edge)}` : ''}.</p>` : ''}
+    ${m.remark ? `<p>Re-marks after futures moves: ${m.remark.avg == null ? 'none finished' : `average ${tfmt(m.remark.avg)} over ${m.remark.done}`}${m.remark.done < m.remark.n ? `, ${m.remark.n - m.remark.done} unfinished when you quoted` : ''}.</p>` : ''}
+    ${w ? `<p>Weakest structure: <b>${esc(w.t)}</b>. Your mid was off theo by ${f(w.midErr)} on average over ${w.n} quote${w.n > 1 ? 's' : ''}.</p>` : ''}
+    <div class="dlb"><button class="btn" id="again">Start another drill</button><button class="b2" id="dchg">Change settings…</button></div>`;
+}
+$('vDone').addEventListener('click', e => {
+  if (e.target.id === 'again') startSession(O).catch(err => { $('msg').textContent = err.message });
+  else if (e.target.id === 'dchg') $('rs').click();
+});
+
 // ---------------------------------------------------------------- structures board
-function setTab(t) { $('vReq').hidden = t !== 'req'; $('vBd').hidden = t !== 'bd'; $('tReq').setAttribute('aria-selected', String(t === 'req')); $('tBd').setAttribute('aria-selected', String(t === 'bd')) }
+function showBoard() {
+  const r = $('trl').querySelector('tr.lv'); $('vBd').scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  if (r) { r.scrollIntoView({behavior: 'smooth', block: 'nearest'}); r.classList.remove('flash'); void r.offsetWidth; r.classList.add('flash') }
+}
 const legTxt = L => L.map(l => `${l.r > 0 ? '+' : '−'}${Math.abs(l.r)} ${l.K}${l.cp}`).join(' · ');
+// live customer orders come first (the server sorts them), then everything else you've quoted
 function renderTr() {
   const b = $('bdg'); b.hidden = !ST.live; b.textContent = ST.live;
-  $('trl').innerHTML = ST.board.length ? ST.board.map(o => {
-    const od = o.ord;
-    return `<div class="tr${od ? ' live' : ''}"><div class="trh"><b>${esc(o.nm)}</b><span class="lbl">last quoted in round ${o.r}</span></div>
-    <div class="lbl">${legTxt(o.legs)}</div>
-    <div>Your last market <b class="m">${f(o.b)} / ${f(o.a)}</b></div>
-    ${od ? `<div class="ord"><span>Customer ${od.side === 'bid' ? 'bids' : 'offers'} <b class="m ${od.side === 'bid' ? 'cbid' : 'coff'}">${f(od.px)}</b> for ${od.size} · ${od.left > 1 ? od.left + ' rounds left' : 'last round'}</span><span class="ob"><button class="btn" data-i="${o.i}" data-a="take">${od.side === 'bid' ? 'Sell' : 'Buy'} ${od.size} at ${f(od.px)}</button><button class="b2" data-i="${o.i}" data-a="pass">Pass</button></span></div>`
-      : o.res ? `<p class="note" style="margin-bottom:0">${esc(o.res)}</p>` : ''}</div>`
-  }).join('') + (ST.boardTotal > 25 ? `<p class="note">Showing the 25 most recent of ${ST.boardTotal} structures.</p>` : '')
-    : '<p class="note">Nothing tracked yet. Quote a structure and it appears here.</p>';
+  $('trl').innerHTML = ST.board.length ? `<table class="tt"><thead><tr><th>Structure</th><th class="n">Your last</th><th>Customer</th><th></th></tr></thead><tbody>${ST.board.map(o => {
+    const od = o.ord, it = o.intent;
+    const moved = od && Math.abs(od.refF - ST.market.F) > 1e-9;
+    const cust = od ? `${od.side === 'bid' ? 'Bids' : 'Offers'} <b class="m ${od.side === 'bid' ? 'cbid' : 'coff'}">${f(od.px)}</b> for ${od.size} · ${od.left > 1 ? od.left + ' rounds left' : 'last round'}`
+        + `<div class="lbl${moved ? ' wf' : ''}">priced with futures at ${f(od.refF, 3).replace(/0$/, '')}${moved ? ` · now ${f(ST.market.F, 3).replace(/0$/, '')}` : ''}</div>`
+        + (od.note ? `<div class="lbl">${esc(od.note)}</div>` : '')
+        + (it ? `<div class="lbl">${esc(od.side === 'bid' ? it.buyer : it.seller)}${it.be.length ? ` · BE ${it.be.map(x => f(x)).join(' / ')}` : ''}</div>` : '')
+      : (o.cv ? `<div class="cvh">${badge(o.cv.verdict)}${esc(o.cv.title)}</div>` : '') + (o.res ? `<div class="lbl">${esc(o.res)}</div>` : (o.cv ? '' : '<span class="lbl">—</span>'));
+    const act = od ? `<span class="ob"><button class="btn" data-i="${o.i}" data-a="take">${od.side === 'bid' ? 'Sell' : 'Buy'} ${od.size} at ${f(od.px)}</button><button class="b2" data-i="${o.i}" data-a="pass">Pass</button></span>` : '';
+    return `<tr${od ? ' class="lv"' : ''}><td><b>${esc(o.nm)}</b><div class="lbl">${legTxt(o.legs)} · round ${o.r}</div></td><td class="n m">${f(o.b)} / ${f(o.a)}</td><td>${cust}</td><td>${act}</td></tr>`
+  }).join('')}</tbody></table>` + (ST.boardTotal > 25 ? `<p class="note">Showing the 25 most recent of ${ST.boardTotal} structures.</p>` : '')
+    : '<p class="note">Nothing tracked yet. Quote a structure and it appears here, with your last market. Other customers may later bid or offer it.</p>';
 }
 
 // ---------------------------------------------------------------- book and charts
@@ -207,8 +353,8 @@ function draw(el) {
 function renderStats() {
   $('sb').innerHTML = ST.stats.length ? ST.stats.map(o => `<tr><td>${o.t}</td><td class="n">${o.n}</td><td class="n">${o.insPct}%</td><td class="n">${o.theoErr == null ? '—' : f(o.theoErr)}</td><td class="n">${f(o.midErr)}</td><td class="n">${tfmt(o.avgTime)}</td><td class="n ${pc(o.pnl)}">${usd(o.pnl)}</td></tr>`).join('')
     : '<tr><td colspan="7" class="note">Quote a structure to start the tally.</td></tr>';
-  $('hb').innerHTML = ST.hist.length ? ST.hist.map(h => `<tr><td class="n">${h.r}</td><td>${esc(h.nm)}</td><td class="n">${h.market || '—'}</td><td class="n">${f(h.theo)}</td><td>${h.fill}</td><td class="n">${h.sec == null ? '—' : tfmt(h.sec)}</td><td class="n ${h.pnl == null ? '' : pc(h.pnl)}">${h.pnl == null ? '—' : usd(h.pnl)}</td></tr>`).join('')
-    : '<tr><td colspan="7" class="note">No rounds yet.</td></tr>';
+  $('hb').innerHTML = ST.hist.length ? ST.hist.map(h => `<tr><td class="n">${h.r}</td><td>${esc(h.nm)}</td><td class="n">${h.market || '—'}</td><td class="n">${f(h.theo)}</td><td>${h.fill}</td><td class="n">${h.sec == null ? '—' : tfmt(h.sec)}</td><td class="n">${h.rm ? tfmt(h.rm.sec) + (h.rm.done ? '' : '*') : '—'}</td><td class="n ${h.pnl == null ? '' : pc(h.pnl)}">${h.pnl == null ? '—' : usd(h.pnl)}</td><td>${h.cv ? badge(h.cv) : '—'}</td></tr>`).join('')
+    : '<tr><td colspan="9" class="note">No rounds yet.</td></tr>';
 }
 
 // ---------------------------------------------------------------- actions
@@ -218,17 +364,21 @@ async function submitQuote() {
   const tv = $('ti').value.trim(), b = $('bi').value.trim(), a = $('ai').value.trim();
   if (!b || !a) { $('msg').textContent = 'Enter both a bid and an offer.'; return }
   $('msg').textContent = '';
-  try { await api('/api/quote', {bid: b, ask: a, theo: tv || null}) } catch (e) { fail('msg', e) }
+  const remark = rm ? {sec: rmSec(), done: !!rm.end} : null;
+  try { await api('/api/quote', {bid: b, ask: a, theo: tv || null, remark}) } catch (e) { fail('msg', e) }
 }
 async function nextRound() { if (ST.phase === 'rev') try { await api('/api/next', {}) } catch (e) { fail('msg', e) } }
 
 $('go').onclick = submitQuote;
 $('go1').onclick = async () => { try { await api('/api/start', {}) } catch (e) { fail('msg', e) } };
-$('fbuy').onclick = () => api('/api/trade/futures', {dir: 1, lots: $('fq').value}).then(j => { $('flog').textContent = j.msg }).catch(e => fail('flog', e));
-$('fsell').onclick = () => api('/api/trade/futures', {dir: -1, lots: $('fq').value}).then(j => { $('flog').textContent = j.msg }).catch(e => fail('flog', e));
+// one clip for futures and options: the box above the ladder and the one in the futures bar stay in step
+const futTrade = (dir, out) => api('/api/trade/futures', {dir, lots: $('clip').value}).then(j => { $(out).textContent = j.msg }).catch(e => fail(out, e));
+$('fbuy').onclick = () => futTrade(1, 'flog'); $('fsell').onclick = () => futTrade(-1, 'flog');
+$('lbuy').onclick = () => futTrade(1, 'lmsg'); $('lsell').onclick = () => futTrade(-1, 'lmsg');
+$('clip').value = $('fq').value = O.clip;
+for (const [a, b] of [['clip', 'fq'], ['fq', 'clip']]) $(a).addEventListener('input', () => { $(b).value = $(a).value; O.clip = $(a).value.trim(); save() });
 $('cgb').onclick = () => { const c = $('cg'), open = c.hidden; c.hidden = !open; $('cgb').textContent = open ? 'Hide combo greeks' : 'Show combo greeks'; $('cgb').setAttribute('aria-expanded', String(open)) };
-$('tReq').onclick = () => setTab('req'); $('tBd').onclick = () => setTab('bd');
-$('nw').addEventListener('click', e => { if (e.target.id === 'nwb') setTab('bd') });
+$('nw').addEventListener('click', e => { if (e.target.id === 'nwb') showBoard() });
 $('trl').addEventListener('click', e => { const t = e.target.closest('button[data-i]'); if (t) api('/api/board', {i: +t.dataset.i, take: t.dataset.a === 'take'}).catch(() => {}) });
 
 // screen trading and theo marks on the ladder
@@ -240,20 +390,31 @@ $('tb').addEventListener('click', e => {
 $('tb').addEventListener('input', e => {
   const t = e.target, k = t.dataset && t.dataset.k; if (!k) return;
   const v = parseFloat(t.value);
-  if (t.value.trim() === '' || !isFinite(v)) delete marks[k]; else marks[k] = {v, F: ST.market.F};
-  t.classList.remove('st'); t.removeAttribute('title');
-  showRoll();
+  if (t.value.trim() === '' || !isFinite(v)) delete marks[k]; else marks[k] = {v, F: ST.market.F, atm: ST.market.atm};
+  setMarkCls(t);
+  const o = $('tb').querySelector(`input[data-k="${other(k)}"]`); if (o) setMarkCls(o);
+  showRoll(); checkRemark();
 });
-// shift every stale mark by its current delta × the futures move since it was marked
-$('roll').onclick = () => {
-  const F = ST.market.F, ks = Object.keys(marks).filter(stale), moves = new Set();
-  for (const k of ks) {
-    const m = marks[k], dF = F - m.F;
-    moves.add(f(dF));
-    m.v = Math.round((m.v + delta(k) * dF) * 100) / 100; m.F = F;
-  }
-  renderLadder(false); showRoll();
-  $('lmsg').textContent = `Shifted ${ks.length} theo${ks.length === 1 ? '' : 's'} by delta × ${moves.size === 1 ? 'futures ' + sg(+[...moves][0]) : 'the futures move since each was marked'}.`;
+// roll marks forward by exactly how far theo has moved since you marked them (your own error carries over).
+// In-the-money marks are cleared for you to refill by put-call parity, unless the other side of the strike has
+// no mark (the futures crossed it), in which case that mark is the only one there and is rolled too.
+const label = k => `${k.slice(1)} ${k[0] === 'C' ? 'call' : 'put'}`;
+$('roll').onclick = async () => {
+  const ks = Object.keys(marks).filter(stale);
+  const drop = ks.filter(k => isItm(k) && marks[other(k)]), keep = ks.filter(k => !drop.includes(k));
+  const lone = keep.filter(isItm);
+  try {
+    const j = keep.length ? await api('/api/theo-change', {items: keep.map(k => ({key: k, F: marks[k].F, atm: marks[k].atm}))}) : null;
+    const F = ST.market.F, atm = ST.market.atm;
+    for (const k of keep) marks[k] = {v: Math.round((marks[k].v + j.changes[k]) * 100) / 100, F, atm};
+    for (const k of drop) delete marks[k];
+    renderLadder(false); showRoll();
+    const todo = $('tb').querySelectorAll('input.par').length;
+    $('lmsg').textContent = `Updated ${keep.length} theo${keep.length === 1 ? '' : 's'} by how far theo has moved since you marked them.`
+      + (lone.length ? ` The futures crossed the ${lone.map(label).join(' and ')}, so ${lone.length === 1 ? 'it was' : 'they were'} updated as the only mark at that strike.` : '')
+      + (todo ? ` Fill the ${todo} box${todo === 1 ? '' : 'es'} marked “parity”: C − P = F − K, with F = ${f(F, 3)}.` : '');
+    checkRemark();
+  } catch (e) { fail('lmsg', e) }
 };
 $('tb').addEventListener('keydown', e => {
   const t = e.target, k = t.dataset && t.dataset.k; if (!k || !['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) return;
@@ -268,26 +429,31 @@ document.addEventListener('keydown', e => {
   else if (ST.phase === 'rev' && (e.target.id === 'nx' || !/^(SELECT|INPUT|SUMMARY|BUTTON)$/.test(e.target.tagName))) { e.preventDefault(); nextRound() }
 });
 
+// the intent card remembers whether you collapsed it
+$('itd').open = O.it !== false;
+$('itd').addEventListener('toggle', () => { O.it = $('itd').open; save() });
+
 // vols toggle (display only)
 $('oV').checked = O.vols;
 $('oV').onchange = e => { O.vols = e.target.checked; save(); document.body.classList.toggle('nv', !O.vols) };
 
 // new session dialog
 const dlg = $('ov');
-$('rs').onclick = () => { $('nk').value = String(O.nk); $('nd').value = O.days; $('nv').value = O.vol; $('dmsg').textContent = ''; dlg.hidden = false; $('nk').focus() };
+$('rs').onclick = () => { $('nl').value = O.rounds || ''; $('nm2').value = String(O.move || '3'); $('nk').value = String(O.nk); $('nd').value = O.days; $('nv').value = O.vol; $('dmsg').textContent = ''; dlg.hidden = false; $('nk').focus() };
 $('dNo').onclick = () => { dlg.hidden = true; $('rs').focus() };
 dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); dlg.hidden = true } else if (e.key === 'Enter') e.stopPropagation() });
 dlg.addEventListener('click', e => { if (e.target === dlg) dlg.hidden = true });
+async function startSession({nk, days, vol, rounds, move}) {
+  marks = {}; lastRound = -1; bestInfo = null; rm = null;
+  await api('/api/session', {nk, days: days || null, vol: vol || null, rounds: rounds || null, move: move || 3});
+  Object.assign(O, {nk, days, vol, rounds, move}); save();
+  $('flog').textContent = 'You buy at the offer and sell at the bid.'; $('lmsg').textContent = '';
+  window.scrollTo(0, 0);
+  const first = document.querySelector(`#k${ST.market.atmK} input[data-k^="C"]`); if (first) first.focus({preventScroll: true});
+}
 $('dGo').onclick = async () => {
-  const nk = $('nk').value, days = $('nd').value.trim(), vol = $('nv').value.trim();
-  try {
-    marks = {}; lastRound = -1;
-    await api('/api/session', {nk, days: days || null, vol: vol || null});
-    Object.assign(O, {nk, days, vol}); save();
-    dlg.hidden = true; $('flog').textContent = 'You buy at the offer and sell at the bid.'; $('lmsg').textContent = '';
-    window.scrollTo(0, 0);
-    const first = document.querySelector(`#k${ST.market.atmK} input[data-k^="C"]`); if (first) first.focus({preventScroll: true});
-  } catch (e) { $('dmsg').textContent = e.message }
+  const o = {nk: $('nk').value, days: $('nd').value.trim(), vol: $('nv').value.trim(), rounds: $('nl').value, move: $('nm2').value};
+  try { await startSession(o); dlg.hidden = true } catch (e) { $('dmsg').textContent = e.message }
 };
 
 // first load

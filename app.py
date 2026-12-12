@@ -67,7 +67,7 @@ def new_session():
         except (TypeError, ValueError):
             raise GameError(f"{name} must be a number.")
 
-    g.new_session(opt("nk", int) or 3, opt("days", int), opt("vol", float))
+    g.new_session(opt("nk", int) or 3, opt("days", int), opt("vol", float), opt("rounds", int), opt("move", int) or 3)
     return _ok(g)
 
 
@@ -89,7 +89,7 @@ def next_round():
 def quote():
     body = request.get_json(silent=True) or {}
     g = _game()
-    g.quote(body.get("bid"), body.get("ask"), body.get("theo"))
+    g.quote(body.get("bid"), body.get("ask"), body.get("theo"), body.get("remark"))
     return _ok(g)
 
 
@@ -111,6 +111,13 @@ def trade_futures():
         raise GameError("Unknown side.")
     msg = g.trade_futures(direction, body.get("lots"))
     return _ok(g, msg=msg)
+
+
+@app.post("/api/theo-change")
+def theo_change():
+    body = request.get_json(silent=True) or {}
+    g = _game()
+    return _ok(g, changes=g.theo_change(body.get("items")))
 
 
 @app.post("/api/board")
