@@ -88,7 +88,7 @@ main{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:20px;a
 .b3{min-height:40px;padding:0 14px;border:1.5px solid var(--line);border-radius:8px;background:var(--bg);cursor:pointer;font-weight:500;font-size:14px;margin:-4px 0 12px}
 .cg{margin:-4px 0 12px}
 .pn{min-height:0;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:18px 18px 0;background:var(--panel);container-type:inline-size}
-.pn h2{font-size:clamp(24px,3vw,32px);line-height:1.1;margin:4px 0 12px;text-wrap:balance}
+.pn h2{font-size:clamp(24px,3vw,32px);line-height:1.1;margin:4px 0 12px;text-wrap:balance}.rqz{font-variant-numeric:tabular-nums;white-space:nowrap}
 .ph{margin:-2px 0 12px;padding-bottom:10px;border-bottom:1px solid var(--line);font-size:15px;font-weight:600}
 .tie{font-size:14px;margin:0 0 12px;padding:8px 12px;border-left:3px solid var(--bid);background:var(--bg);border-radius:0 6px 6px 0}
 .lg{width:100%;border-collapse:collapse;font-size:14px;margin:4px 0 16px}
@@ -136,6 +136,9 @@ main{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:20px;a
 .st{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:24px;padding:20px max(4vw,16px) 48px;max-width:1472px;margin:auto}
 .tt{width:100%;border-collapse:collapse;font-size:14px}.tt th,.tt td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
 .tt th{color:var(--mute);font-weight:500;font-size:13px}.tt .n{text-align:right}
+.trk{margin-top:28px}.trk .sub{margin-bottom:8px}.trk td:first-child{white-space:nowrap}.trk .now td{color:var(--mute);font-style:italic}.trk .bst{color:var(--up);font-weight:600}
+.trk .lgd2{display:flex;gap:16px;font-size:13px;color:var(--mute);margin:4px 0 6px}.trk .lgd2 i{display:inline-block;width:16px;height:3px;vertical-align:middle;margin-right:6px}
+.trk svg{display:block;width:100%;height:170px}.trk svg .ax{stroke:var(--line)}.trk svg text{font:12px "IBM Plex Mono",ui-monospace,monospace;fill:var(--mute)}
 .hw{margin:16px 0;font-size:15px}.hw summary{cursor:pointer;font-weight:600;min-height:32px}
 .b2{min-height:44px;padding:0 16px;border:1.5px solid var(--line);border-radius:8px;background:none;cursor:pointer;font-weight:500}
 @media(max-width:960px){.bk,.st{grid-template-columns:minmax(0,1fr)}}

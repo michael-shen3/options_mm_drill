@@ -30,8 +30,9 @@ All prices are simulated. This is a training game, not a trading system.
   - **Book check:** your delta against a band of ±20 futures (wider when long gamma, narrower when short) and your vega against $2,500 per vol point, with the futures or option trade that brings each back inside. After each futures move it says whether the delta you carried was worth hedging.
 - **What is the client after?** A card on each request, in key words: what a buyer and a seller of the structure are betting on, the buyer's greeks per lot and a payoff chart. The premium and breakevens appear only after you quote. Board orders say which side the customer is on and give their breakevens at their price.
 - **Stats:** for each structure type, how often theo was inside your market, your average theo error and mid error, your average time and your P&L. Plus a recent activity log.
-- **Drill length:** 10, 20 or 50 structures, or unlimited. After the last one, **Finish drill** shows a summary (score, theo-inside %, average time, P&L, coach verdicts and your weakest structure type) and your best score for that length, kept in your browser. The open book is marked where it stands.
-- **New session** (top right, beside a summary of the current drill's settings): choose 1–5 strikes either side of ATM, the drill length, how often the futures move, and optionally the days to expiry and ATM vol. You then mark your ladder before pressing **Start pricing**.
+- **Track record:** under the stats, a chart and table of your sessions in this browser (the last 100): date, settings, score, average quote time, average re-mark time and theo-inside %, with your fastest average quote for each setting. A drill is saved when you finish it; an unlimited session once you've quoted 5 structures, and it keeps updating as you go. The Drill complete screen compares your average quote time with your fastest at the same settings and your last 5 sessions.
+- **Futures moves and drill length:** the futures move every 3 to 10 rounds (default 3). A drill is a whole number of those blocks, so the total-rounds list only offers multiples of the move interval (for every 3 rounds: 6, 9, 12 … 60), or unlimited, and the drill always ends just before the next move. After the last round, **Finish drill** shows a summary (score, theo-inside %, average time, P&L, coach verdicts and your weakest structure type) your best score for that length and move interval, and how your average quote time compares with your track record, all kept in your browser. The open book is marked where it stands.
+- **New session** (top right, beside a summary of the current drill's settings): choose 1–5 strikes either side of ATM, how often the futures move, the total rounds, and optionally the days to expiry and ATM vol. You then mark your ladder before pressing **Start pricing**.
 
 ## Running it
 
@@ -75,7 +76,7 @@ All endpoints return `{"state": {...}}`. In a fixed-length drill, `/api/next` af
 | Method | Path | Body |
 |---|---|---|
 | GET | `/api/state` | |
-| POST | `/api/session` | `{"nk": 1-5, "days": 1-365 or null, "vol": 5-100 or null, "rounds": 1-500 or null}` |
+| POST | `/api/session` | `{"nk": 1-5, "days": 1-365 or null, "vol": 5-100 or null, "move": 3-10 (default 3), "rounds": a multiple of move up to 500, or null}` |
 | POST | `/api/start` | |
 | POST | `/api/quote` | `{"bid": 1.20, "ask": 1.35, "theo": 1.28 or null, "remark": {"sec": 6.2, "done": true} or null}` |
 | POST | `/api/next` | |

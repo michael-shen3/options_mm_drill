@@ -88,8 +88,8 @@
     <div id="vDone" hidden></div>
     <div id="vQ">
     <p class="nw" id="nw" hidden></p>
-    <div class="lbl">Round <span id="rn">1</span><span id="rof"></span> · <span id="ty"></span> · <span id="sz">50</span> lots · where are you?</div>
-    <h2 id="nm">—</h2>
+    <div class="lbl">Round <span id="rn">1</span><span id="rof"></span> · <span id="ty"></span> · where are you?</div>
+    <h2><span class="rqz"><span id="sz">50</span> ×</span> <span id="nm">—</span></h2>
     <table class="lg"><thead><tr><th>Side</th><th class="n">Ratio</th><th class="n">Strike</th><th>Type</th></tr></thead><tbody id="lg"></tbody></table>
     <details class="it" id="itd" open><summary>What is the client after?</summary>
       <div id="it"></div>
@@ -139,6 +139,13 @@
   <div>
     <h3>By structure</h3>
     <div class="scroll"><table class="tt"><thead><tr><th>Structure</th><th class="n">Rounds</th><th class="n">Theo inside</th><th class="n">Avg theo error</th><th class="n">Avg mid error</th><th class="n">Avg time</th><th class="n">Edge P&amp;L</th></tr></thead><tbody id="sb"></tbody></table></div>
+    <div class="trk">
+      <h3>Track record</h3>
+      <p class="sub">Your sessions in this browser, newest first. Quote time leaves out re-mark time. A drill is saved when you finish it; an unlimited session once you've quoted 5 structures.</p>
+      <div id="trkC"></div>
+      <div class="scroll"><table class="tt"><thead><tr><th>Date</th><th>Session</th><th class="n">Score</th><th class="n">Avg quote</th><th class="n">Avg re-mark</th><th class="n">Theo inside</th></tr></thead><tbody id="trkB"></tbody></table></div>
+      <p class="note" id="trkF"></p>
+    </div>
     <details class="hw"><summary>How scoring and P&amp;L work</summary>
       <p>Each structure is quoted as “you buy” the legs listed. If theo falls inside your market you get 60 points, plus up to 40 more the tighter you are than the legs' combined screen width. A customer who values the structure near theo sells to you if your bid is above their value and buys if your offer is below it. Otherwise they may still trade as uninformed flow, and they're more likely to when your market is tight.</p>
       <p>The “Your theo” columns on the ladder are your own marks. Nothing adds them up for you: the combo theo and your market are your mental maths. A dashed box means the futures have moved since you marked that strike. “Update OTM theos” in the bar above the ladder moves each out-of-the-money mark by exactly how far theo has moved since you marked it, so any error in your original mark carries over. It clears the in-the-money marks and labels them “parity” for you to fill from the other side of the same strike: C − P = F − K, using the futures mid. A green box matches parity with your other mark; a red one doesn't. When the futures move, a separate re-mark timer runs until every strike you had marked is current again (updated, and any parity box filled and green). The round's own timer starts after that, so time on the round is quoting time only. Quote before you finish and the re-mark is flagged as unfinished. Your marks stay until you change them or start a new session. The optional theo box next to your bid is scored separately as “theo error” in the reveal and the table above.</p>
@@ -160,10 +167,13 @@
   <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgT">
     <h3 id="dlgT">New session</h3>
     <p class="note" style="margin:0">A fresh market: new futures level, vol, skew and expiry. Your book, theo marks, board and stats are cleared.</p>
-    <label class="fld">Drill length
-      <select id="nl"><option value="">Unlimited</option><option value="10">10 structures</option><option value="20">20 structures</option><option value="50">50 structures</option></select></label>
-    <label class="fld">Futures move
-      <select id="nm2"><option value="1">Every round</option><option value="2">Every 2 rounds</option><option value="3">Every 3 rounds</option><option value="5">Every 5 rounds</option></select></label>
+    <div class="f2">
+      <label class="fld">Futures move
+        <select id="nm2"><option value="3">Every 3 rounds</option><option value="4">Every 4 rounds</option><option value="5">Every 5 rounds</option><option value="6">Every 6 rounds</option><option value="7">Every 7 rounds</option><option value="8">Every 8 rounds</option><option value="9">Every 9 rounds</option><option value="10">Every 10 rounds</option></select></label>
+      <label class="fld">Total rounds
+        <select id="nl"></select></label>
+    </div>
+    <p class="note" style="margin-top:4px">A drill is a whole number of futures blocks, so it always ends just before the next move.</p>
     <label class="fld">Strikes either side of ATM
       <select id="nk"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select></label>
     <p class="note" style="margin-top:4px">Whole-number strikes, evenly spaced, with the gap chosen so the outermost strikes sit near 10Δ and 90Δ. Fixed for the whole session.</p>

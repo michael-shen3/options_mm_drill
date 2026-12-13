@@ -14,6 +14,17 @@ let rm = null;
 let bestInfo = null;      // best score for this drill length, worked out once when the drill finishes
 const O = {vols: true, nk: '3', days: '', vol: '', rounds: '', move: '3', clip: '5'};
 try { Object.assign(O, JSON.parse(localStorage.getItem('mmdrill-opt') || '{}')) } catch (e) {}
+// futures move every 3–10 rounds; a drill is a whole number of those blocks, up to 60 rounds
+const MOVE_MIN = 3, MOVE_MAX = 10, LEN_MAX = 60;
+const fitMove = v => String(Math.min(MOVE_MAX, Math.max(MOVE_MIN, Math.round(+v) || MOVE_MIN)));
+const fitLen = (v, n) => v ? String(n * Math.min(Math.floor(LEN_MAX / n), Math.max(2, Math.round(+v / n)))) : '';
+O.move = fitMove(O.move); O.rounds = fitLen(O.rounds, +O.move);
+// fill the Total rounds list with multiples of the move interval, keeping the nearest one to `keep`
+function lenOptions(n, keep) {
+  let h = '<option value="">Unlimited</option>';
+  for (let b = 2; b * n <= LEN_MAX; b++) h += `<option value="${b * n}">${b * n} rounds · ${b} blocks</option>`;
+  $('nl').innerHTML = h; $('nl').value = fitLen(keep, n);
+}
 const save = () => { try { localStorage.setItem('mmdrill-opt', JSON.stringify(O)) } catch (e) {} };
 
 // ---------------------------------------------------------------- formatting
@@ -58,6 +69,7 @@ function render() {
     } else renderLadder(true);
   } else renderLadder(false);
   document.body.classList.toggle('nv', !O.vols);
+  recordSession();
   renderTop(); renderRisk(); renderCoach(); renderPanel(); renderTr(); renderBook(); renderStats();
   if (focusTi) $('ti').focus({preventScroll: true});
   lastPhase = ST.phase;
@@ -91,7 +103,7 @@ function renderTop() {
   $('kD').textContent = m.days; $('kV').textContent = f(m.atm * 100, 1); $('kR').textContent = ST.length ? `${ST.round}/${ST.length}` : ST.round; $('kS').textContent = ST.score;
   $('kH').textContent = ST.hitRate == null ? '—' : ST.hitRate + '%';
   const mv = ST.settings.move;
-  $('ssum').innerHTML = `${m.rows.length} strikes · ${ST.length ? ST.length + '-structure drill' : 'unlimited drill'}<br>futures move ${mv === 1 ? 'every round' : `every ${mv} rounds`}`;
+  $('ssum').innerHTML = `${m.rows.length} strikes · ${ST.length ? `${ST.length}-round drill (${ST.length / mv} blocks)` : 'unlimited drill'}<br>futures move every ${mv} rounds`;
   $('kT').textContent = ST.avgTime == null ? '—' : tfmt(ST.avgTime);
 }
 
@@ -247,25 +259,91 @@ function reveal(h) {
 }
 
 // ---------------------------------------------------------------- end of a drill
-// best scores live in this browser only, one per drill length
-function bestScore(len, score) {
+// best scores live in this browser only, one per drill length and futures move interval
+function bestScore(len, mv, score) {
   let B = {}; try { B = JSON.parse(localStorage.getItem('mmdrill-best') || '{}') } catch (e) {}
-  const prev = B[len] || null, isNew = !prev || score > prev.score;
-  if (isNew) { B[len] = {score, date: new Date().toISOString().slice(0, 10)}; try { localStorage.setItem('mmdrill-best', JSON.stringify(B)) } catch (e) {} }
+  const key = `${len}@${mv}`, prev = B[key] || null, isNew = !prev || score > prev.score;
+  if (isNew) { B[key] = {score, date: new Date().toISOString().slice(0, 10)}; try { localStorage.setItem('mmdrill-best', JSON.stringify(B)) } catch (e) {} }
   return {prev, isNew};
 }
+// ---------------------------------------------------------------- track record
+// one entry per session, in this browser only: a drill once it's finished, an unlimited session once it has 5 quotes
+// (kept up to date as it goes on). Entries are keyed by the server's session id, so nothing is counted twice.
+const LOG_KEY = 'mmdrill-log', LOG_MAX = 100, LOG_MIN_UNLIMITED = 5;
+function loadLog() { try { const a = JSON.parse(localStorage.getItem(LOG_KEY) || '[]'); return Array.isArray(a) ? a : [] } catch (e) { return [] } }
+function recordSession() {
+  if (!ST.sid || !ST.quoted || ST.avgTime == null) return;
+  if (ST.length ? ST.phase !== 'done' : ST.quoted < LOG_MIN_UNLIMITED) return;
+  const log = loadLog(), i = log.findIndex(e => e.sid === ST.sid);
+  const e = {sid: ST.sid, d: i >= 0 ? log[i].d : new Date().toISOString().slice(0, 10), len: ST.length, mv: ST.settings.move,
+             nk: ST.market.rows.length, score: ST.score, q: ST.avgTime, rm: ST.remarkAvg, ins: ST.hitRate, n: ST.quoted};
+  if (i >= 0) { if (JSON.stringify(log[i]) === JSON.stringify(e)) return; log[i] = e } else log.push(e);
+  try { localStorage.setItem(LOG_KEY, JSON.stringify(log.slice(-LOG_MAX))) } catch (err) {}
+}
+const setLbl = e => `${e.len ? e.len + ' rounds' : 'unlimited'} · every ${e.mv}`;
+const dayLbl = d => new Date(d + 'T12:00:00').toLocaleDateString('en-GB', {day: 'numeric', month: 'short'});
+// the Drill complete line: this drill's average quote time against earlier sessions
+function quoteTimeLine(m, len, mv) {
+  if (m.avgTime == null) return '';
+  const past = loadLog().filter(e => e.sid !== ST.sid), same = past.filter(e => e.len === len && e.mv === mv);
+  const at = `${len} rounds every ${mv}`, fast = same.length ? Math.min(...same.map(e => e.q)) : null;
+  let s = `Avg quote time <b>${tfmt(m.avgTime)}</b>, `;
+  s += fast == null ? `your first at ${at}.` : m.avgTime < fast ? `your fastest for ${at} (was ${tfmt(fast)}).` : `against your fastest of ${tfmt(fast)} for ${at}.`;
+  const last = past.slice(-5);
+  if (last.length >= 2) s += ` Last ${last.length} sessions average ${tfmt(last.reduce((a, e) => a + e.q, 0) / last.length)}.`;
+  return `<p class="best">${s}</p>`;
+}
+function renderTrack() {
+  const log = loadLog(), live = ST.sid && !log.some(e => e.sid === ST.sid) && ST.quoted > 0 && ST.avgTime != null;
+  const best = log.length ? log.reduce((a, e) => e.q < a.q ? e : a) : null;
+  const row = (e, now) => `<tr${now ? ' class="now"' : ''}><td>${now ? 'now' : dayLbl(e.d)}</td><td>${now ? `this ${e.len ? 'drill' : 'session'} (${setLbl(e)}, ${e.n} quoted)` : setLbl(e) + (e.sid === ST.sid && ST.phase !== 'done' ? ' (live)' : '')}</td>
+    <td class="n">${now && e.len ? '—' : e.score.toLocaleString('en-GB')}</td><td class="n${!now && e === best ? ' bst' : ''}">${tfmt(e.q)}</td>
+    <td class="n">${e.rm == null ? '—' : tfmt(e.rm)}</td><td class="n">${e.ins == null ? '—' : e.ins + '%'}</td></tr>`;
+  const cur = live ? row({len: ST.length, mv: ST.settings.move, n: ST.quoted, score: ST.score, q: ST.avgTime, rm: ST.remarkAvg, ins: ST.hitRate}, true) : '';
+  $('trkB').innerHTML = cur + log.slice(-10).reverse().map(e => row(e)).join('')
+    || `<tr><td colspan="6" class="note">Finish a drill, or quote ${LOG_MIN_UNLIMITED} structures in an unlimited session, to start your track record.</td></tr>`;
+  // fastest average quote for each setting, most recently played first (up to four)
+  const seen = new Map(); for (const e of [...log].reverse()) { const k = setLbl(e); seen.set(k, Math.min(seen.get(k) ?? Infinity, e.q)) }
+  $('trkF').textContent = seen.size ? 'Fastest average quote: ' + [...seen].slice(0, 4).map(([k, q]) => `${k} — ${tfmt(q)}`).join(' · ') : '';
+  const el = $('trkC'); el._log = log.slice(-20);
+  if (!el._ro) { el._ro = new ResizeObserver(() => drawTrack(el)); el._ro.observe(el) }
+  drawTrack(el);
+}
+function drawTrack(el) {
+  const L = el._log || [], W = el.clientWidth;
+  if (L.length < 2 || !W) { el.innerHTML = ''; return }
+  const H = 170, m = {l: 40, r: 70, t: 18, b: 24}, n = L.length, q = L.map(e => e.q), rmv = L.map(e => e.rm);
+  const top = Math.max(8, Math.ceil(Math.max(...q, ...rmv.filter(v => v != null)) / 4) * 4), stp = top / 4;
+  const X = i => m.l + i * (W - m.l - m.r) / (n - 1), Y = v => m.t + (top - v) * (H - m.t - m.b) / top;
+  const bi = q.indexOf(Math.min(...q)), first = loadLog().length - n;
+  let g = '';
+  for (let v = 0; v <= top + 1e-9; v += stp) g += `<line class="ax" x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${m.l - 8}" y="${Y(v) + 4}" text-anchor="end">${+v.toFixed(1)}s</text>`;
+  const every = Math.max(1, Math.ceil(n / 7));
+  L.forEach((e, i) => { if (i % every === 0 || i === n - 1) g += `<text x="${X(i)}" y="${H - 6}" text-anchor="middle">#${first + i + 1}</text>` });
+  // re-mark line: drawn in pieces, skipping sessions with no finished re-mark
+  let d = '', pen = false; rmv.forEach((v, i) => { if (v == null) { pen = false; return } d += `${pen ? 'L' : 'M'}${X(i)},${Y(v)}`; pen = true });
+  if (d) g += `<path d="${d}" fill="none" stroke="var(--s2)" stroke-width="2" stroke-dasharray="6 3"/>`;
+  g += `<path d="${q.map((v, i) => `${i ? 'L' : 'M'}${X(i)},${Y(v)}`).join('')}" fill="none" stroke="var(--s1)" stroke-width="2.5"/>`;
+  q.forEach((v, i) => g += `<circle cx="${X(i)}" cy="${Y(v)}" r="${i === bi ? 5 : 3}" fill="${i === bi ? 'var(--up)' : 'var(--s1)'}"><title>${dayLbl(L[i].d)} · ${setLbl(L[i])} · ${tfmt(v)}</title></circle>`);
+  g += `<text x="${X(n - 1) + 10}" y="${Y(q[n - 1]) + 4}" style="fill:var(--s1)">quote</text>`;
+  const lr = rmv[n - 1]; if (lr != null && Math.abs(Y(lr) - Y(q[n - 1])) > 12) g += `<text x="${X(n - 1) + 10}" y="${Y(lr) + 4}" style="fill:var(--s2)">re-mark</text>`;
+  g += `<text x="${Math.min(Math.max(X(bi), m.l + 30), W - m.r - 30)}" y="${Y(q[bi]) - 10}" text-anchor="middle" style="fill:var(--up)">best ${tfmt(q[bi])}</text>`;
+  el.innerHTML = `<div class="lgd2"><span><i style="background:var(--s1)"></i>Avg quote time</span>${rmv.some(v => v != null) ? '<span><i style="background:repeating-linear-gradient(90deg,var(--s2) 0 6px,transparent 6px 9px)"></i>Avg re-mark time</span>' : ''}</div>
+    <svg width="${W}" height="${H}" role="img" aria-label="Average quote time over your last ${n} sessions">${g}</svg>`;
+}
 function renderDone() {
-  const m = ST.summary, len = ST.length;
-  if (lastPhase !== 'done' || !bestInfo) bestInfo = bestScore(len, m.score);
+  const m = ST.summary, len = ST.length, mv = ST.settings.move, at = `${len} rounds with the futures moving every ${mv}`;
+  if (lastPhase !== 'done' || !bestInfo) bestInfo = bestScore(len, mv, m.score);
   const {prev, isNew} = bestInfo;
-  const best = isNew ? `<p class="best new">New best for ${len} structures!${prev ? ` Previous best ${prev.score.toLocaleString('en-GB')} on ${prev.date}.` : ' Your first drill at this length.'}</p>`
-    : `<p class="best">Your best for ${len} structures is ${prev.score.toLocaleString('en-GB')}${prev.date ? `, set on ${prev.date}` : ''}.</p>`;
+  const best = isNew ? `<p class="best new">New best for ${at}!${prev ? ` Previous best ${prev.score.toLocaleString('en-GB')} on ${prev.date}.` : ' Your first drill with these settings.'}</p>`
+    : `<p class="best">Your best for ${at} is ${prev.score.toLocaleString('en-GB')}${prev.date ? `, set on ${prev.date}` : ''}.</p>`;
   const v = m.verdicts, w = m.weakest;
-  $('vDone').innerHTML = `<div class="lbl">${m.rounds} structures</div><h2>Drill complete</h2>
+  $('vDone').innerHTML = `<div class="lbl">${m.rounds} rounds · ${m.rounds / mv} futures blocks</div><h2>Drill complete</h2>
     <div class="big"><div><span class="lbl">Score</span><b>${m.score.toLocaleString('en-GB')}</b></div>
       <div><span class="lbl">Theo inside</span><b>${m.hitRate == null ? '—' : m.hitRate + '%'}</b></div>
       <div><span class="lbl">Avg time</span><b>${m.avgTime == null ? '—' : tfmt(m.avgTime)}</b></div></div>
     ${best}
+    ${quoteTimeLine(m, len, mv)}
     <div class="big"><div><span class="lbl">Edge P&amp;L</span><b class="${pc(m.edge)}">${usd(m.edge)}</b></div>
       <div><span class="lbl">Mark-to-market</span><b class="${pc(m.mtm)}">${usd(m.mtm)}</b></div>
       <div><span class="lbl">Total P&amp;L</span><b class="${pc(m.total)}">${usd(m.total)}</b></div></div>
@@ -361,6 +439,7 @@ function renderStats() {
     : '<tr><td colspan="7" class="note">Quote a structure to start the tally.</td></tr>';
   $('hb').innerHTML = ST.hist.length ? ST.hist.map(h => `<tr><td class="n">${h.r}</td><td>${esc(h.nm)}</td><td class="n">${h.market || '—'}</td><td class="n">${f(h.theo)}</td><td>${h.fill}</td><td class="n">${h.sec == null ? '—' : tfmt(h.sec)}</td><td class="n">${h.rm ? tfmt(h.rm.sec) + (h.rm.done ? '' : '*') : '—'}</td><td class="n ${h.pnl == null ? '' : pc(h.pnl)}">${h.pnl == null ? '—' : usd(h.pnl)}</td><td>${h.cv ? badge(h.cv) : '—'}</td></tr>`).join('')
     : '<tr><td colspan="9" class="note">No rounds yet.</td></tr>';
+  renderTrack();
 }
 
 // ---------------------------------------------------------------- actions
@@ -439,7 +518,8 @@ $('oV').onchange = e => { O.vols = e.target.checked; save(); document.body.class
 
 // new session dialog
 const dlg = $('ov');
-$('rs').onclick = () => { $('nl').value = O.rounds || ''; $('nm2').value = String(O.move || '3'); $('nk').value = String(O.nk); $('nd').value = O.days; $('nv').value = O.vol; $('dmsg').textContent = ''; dlg.hidden = false; $('nk').focus() };
+$('nm2').onchange = () => lenOptions(+$('nm2').value, $('nl').value);
+$('rs').onclick = () => { $('nm2').value = O.move; lenOptions(+O.move, O.rounds); $('nk').value = String(O.nk); $('nd').value = O.days; $('nv').value = O.vol; $('dmsg').textContent = ''; dlg.hidden = false; $('nk').focus() };
 $('dNo').onclick = () => { dlg.hidden = true; $('rs').focus() };
 dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); dlg.hidden = true } else if (e.key === 'Enter') e.stopPropagation() });
 dlg.addEventListener('click', e => { if (e.target === dlg) dlg.hidden = true });

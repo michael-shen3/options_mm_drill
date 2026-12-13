@@ -12,26 +12,26 @@ def play(g, n):
 
 class DrillTests(unittest.TestCase):
     def test_drill_stops_after_its_length(self):
-        g = Game(nk=3, seed=4, rounds=10)
+        g = Game(nk=3, seed=4, rounds=9)
         g.start()
-        play(g, 9)
-        self.assertEqual(g.round, 10)
+        play(g, 8)
+        self.assertEqual(g.round, 9)
         self.assertEqual(g.phase, "quote")
         g.quote(g.cur["theo"] - 0.1, g.cur["theo"] + 0.1)
         g.next()
         self.assertEqual(g.phase, "done")
-        self.assertEqual(g.round, 10)
+        self.assertEqual(g.round, 9)
         st = g.state()
-        self.assertEqual(st["summary"]["rounds"], 10)
+        self.assertEqual(st["summary"]["rounds"], 9)
         self.assertEqual(st["summary"]["score"], g.score)
-        self.assertEqual(sum(st["summary"]["verdicts"].values()), 10)
+        self.assertEqual(sum(st["summary"]["verdicts"].values()), 9)
         self.assertIsNotNone(st["summary"]["weakest"])
         self.assertAlmostEqual(st["summary"]["total"], st["summary"]["edge"] + st["summary"]["mtm"])
 
     def test_nothing_trades_once_done(self):
-        g = Game(nk=3, seed=4, rounds=1)
+        g = Game(nk=3, seed=4, rounds=3)
         g.start()
-        play(g, 1)
+        play(g, 3)
         self.assertEqual(g.phase, "done")
         self.assertFalse(any(o["ord"] for o in g.tr))
         for call in (g.next, lambda: g.trade_futures(1, 10), lambda: g.trade_option(f"C{g.atm_k()}", "a", 10),
@@ -47,7 +47,7 @@ class DrillTests(unittest.TestCase):
         self.assertIsNone(g.state()["summary"])
 
     def test_new_session_resets_length(self):
-        g = Game(nk=3, seed=4, rounds=10)
+        g = Game(nk=3, seed=4, rounds=9)
         g.new_session(3, rounds=None)
         self.assertIsNone(g.length)
         with self.assertRaises(GameError):
@@ -55,14 +55,14 @@ class DrillTests(unittest.TestCase):
 
     def test_api_drill(self):
         c = app.test_client()
-        st = c.post("/api/session", json={"nk": 2, "rounds": 2}).get_json()["state"]
-        self.assertEqual(st["length"], 2)
+        st = c.post("/api/session", json={"nk": 2, "rounds": 3}).get_json()["state"]
+        self.assertEqual(st["length"], 3)
         c.post("/api/start", json={})
-        for _ in range(2):
+        for _ in range(3):
             c.post("/api/quote", json={"bid": 0.0, "ask": 99})
             st = c.post("/api/next", json={}).get_json()["state"]
         self.assertEqual(st["phase"], "done")
-        self.assertEqual(st["summary"]["rounds"], 2)
+        self.assertEqual(st["summary"]["rounds"], 3)
         r = c.post("/api/trade/futures", json={"dir": 1, "lots": 5})
         self.assertEqual(r.status_code, 400)
 
@@ -82,21 +82,39 @@ class DrillTests(unittest.TestCase):
                 moved += 1
         self.assertGreater(moved, 3)
 
-    def test_every_round_still_available(self):
-        g = Game(nk=3, seed=9, move_every=1)
-        g.start()
-        moved = 0
-        for _ in range(20):
-            F = g.F
-            g.quote(g.cur["theo"] - 0.1, g.cur["theo"] + 0.1)
-            g.next()
-            moved += g.F != F
-        self.assertGreater(moved, 10)
-        with self.assertRaises(GameError):
-            g.new_session(3, move_every=0)
+    def test_move_interval_and_length_are_validated(self):
+        g = Game(nk=3, seed=9)
+        for bad in (0, 1, 2, 11):
+            with self.assertRaises(GameError):
+                g.new_session(3, move_every=bad)
+        for move, bad in ((3, 10), (3, 20), (4, 6), (5, 12), (3, 0)):
+            with self.assertRaises(GameError):
+                g.new_session(3, rounds=bad, move_every=move)
+        for move, ok in ((3, 21), (4, 8), (7, 56), (10, 60)):
+            g.new_session(3, rounds=ok, move_every=move)
+            self.assertEqual((g.length, g.move_every), (ok, move))
+        c = app.test_client()
+        self.assertEqual(c.post("/api/session", json={"nk": 3, "move": 2}).status_code, 400)
+        self.assertEqual(c.post("/api/session", json={"nk": 3, "move": 4, "rounds": 10}).status_code, 400)
+        self.assertEqual(c.post("/api/session", json={"nk": 3, "move": 4, "rounds": 12}).status_code, 200)
+
+    def test_drill_ends_at_the_end_of_a_futures_block(self):
+        for move, blocks in ((3, 3), (4, 2), (5, 2)):
+            g = Game(nk=3, seed=11, rounds=move * blocks, move_every=move)
+            g.start()
+            levels = [g.F]
+            while g.phase != "done":
+                if g.round == g.length:
+                    self.assertEqual(g.moves_in(), 1)      # the last round is the last of its block
+                g.quote(g.cur["theo"] - 0.1, g.cur["theo"] + 0.1)
+                g.next()
+                if g.phase != "done" and g.round % move != 1:
+                    self.assertEqual(g.F, levels[-1])      # no move inside a block
+                levels.append(g.F)
+            self.assertEqual(levels[-1], levels[-2])       # finishing the drill doesn't move the futures
 
     def test_theo_change_is_exact_and_validated(self):
-        g = Game(nk=3, seed=3, move_every=1)
+        g = Game(nk=3, seed=3, move_every=3)
         F0, a0 = g.F, g.atm
         before = {k: q["p"] for k, q in g.q.items()}
         g.start()
@@ -139,10 +157,10 @@ class DrillTests(unittest.TestCase):
         self.assertTrue(r.get_json()["state"]["last"]["rm"]["done"])
 
     def test_stale_orders_keep_their_price_for_one_round(self):
-        g = Game(nk=3, seed=21, move_every=1)
+        g = Game(nk=3, seed=21, move_every=3)
         g.start()
         seen = refreshed = 0
-        for _ in range(60):
+        for _ in range(180):
             g.quote(g.cur["theo"] - 0.1, g.cur["theo"] + 0.1)
             before = {id(o): dict(o["ord"]) for o in g.tr if o["ord"]}
             g.next()
@@ -166,9 +184,9 @@ class DrillTests(unittest.TestCase):
 
     def test_picking_off_a_stale_order(self):
         for seed in range(200):
-            g = Game(nk=3, seed=seed, move_every=1)
+            g = Game(nk=3, seed=seed, move_every=3)
             g.start()
-            for _ in range(15):
+            for _ in range(45):
                 hit = next((i for i, o in enumerate(g.tr) if o["ord"] and o["ord"].get("stale")
                             and g._ord_edge(o["ord"], g.val(o["L"])["th"]) > 0), None)
                 if hit is not None:

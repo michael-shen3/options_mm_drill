@@ -6,6 +6,7 @@ the current structure request, your book, the structures board and all the stats
 import math
 import random
 import time
+import uuid
 
 from . import coach
 from .pricing import MULT, TICK, FUT_TICK, b76, rnd, clamp, f2, sg, usd
@@ -16,6 +17,7 @@ ORD_MAX = 3          # live orders at once
 ORD_LIFE = 4         # rounds an order lasts
 ORD_P = 0.6          # chance of a new order each round
 SLOW_P = 0.7         # chance a customer is slow to reprice after a futures move (stale until the next round)   # futures step per round = gauss × F × ATM vol / √252 × this
+MOVE_MIN, MOVE_MAX = 3, 10   # futures move every 3 to 10 rounds
 VOL_DRIFT = 0.015   # ATM vol step per round = gauss × ATM vol × this
 
 TYPES = [
@@ -110,8 +112,9 @@ class Game:
 
     # ------------------------------------------------------------------ session
     def new_session(self, nk=3, days=None, vol=None, rounds=None, move_every=3):
-        """rounds is the drill length in structures, or None for an unlimited session.
-        move_every is how many rounds pass between futures moves (1 = every round)."""
+        """rounds is the drill length in rounds, or None for an unlimited session. It must be a whole
+        number of futures blocks (a multiple of move_every), so the drill ends just before a move.
+        move_every is how many rounds pass between futures moves: 3 to 10."""
         nk = int(nk)
         if nk < 1 or nk > 5:
             raise GameError("Strikes either side must be 1 to 5.")
@@ -119,11 +122,13 @@ class Game:
             raise GameError("Days to expiry must be a whole number from 1 to 365, or blank.")
         if vol is not None and not (5 <= float(vol) <= 100):
             raise GameError("ATM vol must be between 5 and 100, or blank.")
-        if rounds is not None and not (1 <= int(rounds) <= 500):
-            raise GameError("Drill length must be 1 to 500 structures, or unlimited.")
-        if not (1 <= int(move_every) <= 10):
-            raise GameError("The futures must move every 1 to 10 rounds.")
+        if not (MOVE_MIN <= int(move_every) <= MOVE_MAX):
+            raise GameError(f"The futures must move every {MOVE_MIN} to {MOVE_MAX} rounds.")
+        if rounds is not None and not (1 <= int(rounds) <= 500 and int(rounds) % int(move_every) == 0):
+            raise GameError(f"Drill length must be a multiple of {int(move_every)} rounds (a whole number of futures moves), "
+                            "up to 500, or unlimited.")
         self.move_every = int(move_every)
+        self.sid = uuid.uuid4().hex[:12]    # identifies this session to the browser's track record (not from rng, so seeds stay reproducible)
         r = self.rng
         self.nk = nk
         self.length = int(rounds) if rounds is not None else None
@@ -372,8 +377,7 @@ class Game:
             o[0] += 1
             o[1] += abs((h["b"] + h["a"]) / 2 - h["theo"])
         weak = max(by.items(), key=lambda kv: kv[1][1] / kv[1][0]) if by else None
-        rms = [h["rm"] for h in quotes if h.get("rm")]
-        done = [r["sec"] for r in rms if r["done"]]
+        rms, done = self._remarks(quotes)
         return {
             "rounds": len(quotes), "score": self.score,
             "hitRate": round(100 * sum(1 for h in quotes if h["ins"]) / len(quotes)) if quotes else None,
@@ -383,6 +387,12 @@ class Game:
             "stale": dict(self.stale),
             "remark": {"n": len(rms), "done": len(done), "avg": sum(done) / len(done) if done else None} if rms else None,
         }
+
+    @staticmethod
+    def _remarks(quotes):
+        """Re-marks after futures moves: all of them, and the times of the ones finished before quoting."""
+        rms = [h["rm"] for h in quotes if h.get("rm")]
+        return rms, [r["sec"] for r in rms if r["done"]]
 
     def moves_in(self):
         """How many more 'next structure' presses until the futures move (1 = after this round)."""
@@ -789,6 +799,8 @@ class Game:
             "stats": stats,
             "hitRate": round(100 * sum(1 for h in quotes if h["ins"]) / len(quotes)) if quotes else None,
             "avgTime": sum(h["sec"] for h in quotes) / len(quotes) if quotes else None,
+            "remarkAvg": (lambda d: sum(d) / len(d) if d else None)(self._remarks(quotes)[1]),
+            "quoted": len(quotes), "sid": self.sid,
             "hist": hist,
             "board": board, "boardTotal": len(self.tr), "live": sum(1 for o in self.tr if o["ord"]),
             "news": self.news,
